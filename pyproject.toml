@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "paper-cuts"
+version = "0.1.0"
+description = "Preflight LaTeX manuscripts and compiled PDFs for page-budget overruns, broken refs, margin hacks, Type 3 fonts, double-blind leaks, and dirty submission bundles."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "Himanshu Tripathi" }]
+keywords = ["latex", "pdf-preflight", "academic-publishing", "neurips", "double-blind", "ai-agent-skill"]
+
+[project.optional-dependencies]
+pdf = ["pypdf>=4.0"]
+
+[project.urls]
+Homepage = "https://github.com/himanshu5trpth/paper-cuts"
+Repository = "https://github.com/himanshu5trpth/paper-cuts"
+
+[project.scripts]
+papercut = "papercut:main"
+
+[tool.setuptools]
+package-dir = { "" = "paper-cuts/scripts" }
+py-modules = ["papercut"]
+packages = ["engine"]

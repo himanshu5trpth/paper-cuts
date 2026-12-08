@@ -1,0 +1,21 @@
+{
+  "name": "paper-cuts",
+  "version": "0.1.0",
+  "description": "Preflight LaTeX manuscripts and compiled PDFs for page-budget overruns, broken refs, margin hacks, Type 3 or unembedded fonts, double-blind leaks, and dirty submission bundles.",
+  "author": {
+    "name": "Himanshu Tripathi"
+  },
+  "repository": "https://github.com/himanshu5trpth/paper-cuts",
+  "license": "MIT",
+  "keywords": [
+    "ai-agent-skill",
+    "latex",
+    "pdf-preflight",
+    "neurips",
+    "icml",
+    "acl",
+    "ieee",
+    "double-blind-review",
+    "papercut"
+  ]
+}

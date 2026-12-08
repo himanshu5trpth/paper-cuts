@@ -1,0 +1,6 @@
+This is pdfTeX, Version 3.141592653-2.6-1.40.25 (TeX Live 2024)
+(./main.tex
+LaTeX Warning: Citation `vaswani2017atention' on page 2 undefined on input line 17.
+LaTeX Warning: Reference `fig:missing_ablation' on page 2 undefined on input line 18.
+Overfull \hbox (14.82pt too wide) in paragraph at lines 42--45
+Output written on main.pdf (10 pages, 214912 bytes).

@@ -1,0 +1,18 @@
+{
+  "name": "paper-cuts",
+  "displayName": "Paper Cuts",
+  "version": "0.1.0",
+  "description": "Preflight LaTeX manuscripts and compiled PDFs before conference or arXiv upload for page limits, broken references, margin hacks, Type 3 or unembedded fonts, double-blind leaks, and dirty bundles.",
+  "author": {
+    "name": "Himanshu Tripathi"
+  },
+  "homepage": "https://github.com/himanshu5trpth/paper-cuts",
+  "repository": "https://github.com/himanshu5trpth/paper-cuts",
+  "license": "MIT",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Run /papercut preflight on my paper folder for neurips-2026",
+    "Check submission.pdf for Type 3 fonts, MediaBox size, and /Author metadata leaks",
+    "Preview a clean allowlisted submission .zip with papercut bundle --dry-run"
+  ]
+}

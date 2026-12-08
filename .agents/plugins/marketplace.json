@@ -1,0 +1,13 @@
+{
+  "name": "paper-cuts-marketplace",
+  "owner": {
+    "name": "Himanshu Tripathi"
+  },
+  "plugins": [
+    {
+      "name": "paper-cuts",
+      "source": "./",
+      "description": "Preflight LaTeX manuscripts and compiled PDFs before conference or arXiv upload for page limits, broken refs, margin hacks, Type 3 fonts, double-blind leaks, and dirty bundles."
+    }
+  ]
+}

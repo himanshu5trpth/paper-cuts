@@ -1,0 +1,7 @@
+{
+  "venue": "neurips-2026",
+  "fail_on_error": true,
+  "fix_preview": true,
+  "format": "terminal",
+  "verbose": true
+}

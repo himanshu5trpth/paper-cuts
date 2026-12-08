@@ -1,0 +1,103 @@
+$ papercut --version
+Paper Cuts (papercut) 0.1.0
+
+$ papercut demo
+=== Paper Cuts (papercut v0.1.0) — Program Chair Red-Pen Triage ===
+Venue      : NeurIPS 2026 (Conference Track) [neurips-2026] (rules retrieved 2026-12-08)
+Policy URL : https://neurips.cc/Conferences/2026/CallForPapers
+TeX Source : C:\Users\himan\PycharmProjects\Here I make my Skills\paper-cuts\paper-cuts\examples\deadline-panic-paper\main.tex
+PDF Target : C:\Users\himan\PycharmProjects\Here I make my Skills\paper-cuts\paper-cuts\examples\deadline-panic-paper\submission_leaky.pdf
+Verdict    : Desk-Reject Magnet — I did not even need to read your abstract to reject this. Fix the FAIL items before the portal closes.
+Counts     : FAIL=10  WARNING=1  PASS=2  UNKNOWN=0  NOT_RUN=0
+
+  [FAIL   ] PC-TEX-01 Unresolved '??' Reference Placeholders (main.tex:19)
+             Found 1 literal '??' marker(s) in TeX source.
+             Red Pen   : Replace '??' placeholders with real \ref{...} or \cite{...} keys and re-run LaTeX + BibTeX.
+  [FAIL   ] PC-REF-01 Undefined BibTeX / BBL Citations (main.tex:18)
+             Detected 1 undefined citation key(s).
+             Red Pen   : Add missing BibTeX entries or fix typo'd citation keys (see `papercut fix` preview).
+  [FAIL   ] PC-REF-02 Undefined Cross-References (\ref / \label) (main.tex:19)
+             Found 2 undefined cross-reference(s).
+             Red Pen   : Define the missing \label{...} or fix the reference key spelling.
+  [FAIL   ] PC-REF-03 Missing Figure or Included TeX Paths (main.tex:35)
+             1 referenced figure(s) or \input file(s) do not exist on disk.
+             Red Pen   : Verify relative paths from the root .tex file or add the missing files before bundling.
+  [FAIL   ] PC-LAY-01 Margin, Spacing, or Micro-Font Template Hacks (main.tex:21)
+             Detected 2 layout/spacing hack(s) that risk desk-rejection.
+             Red Pen   : Remove negative \vspace, \addtolength margin edits, and \linespread shrinks; trim prose or move proofs to appendix instead.
+  [FAIL   ] PC-LAY-02 LaTeX Log Overfull Box Overflow (main.log)
+             Found 1 overfull box warning(s) in main.log; worst is 14.82pt.
+             Red Pen   : Wrap wide equations/tables, add \allowbreak, or tighten column tables so text stays inside margins.
+  [FAIL   ] PC-LAY-03 Venue Body Font & Style Alignment (main.tex)
+             \documentclass specifies 9pt, below neurips-2026 minimum (10pt).
+             Red Pen   : Set documentclass font option to 10pt or use the official neurips-2026 style file.
+  [PASS   ] PC-SEC-01 Shell-Escape & Unsafe Path Hazards: No \write18, --shell-escape, or directory traversal hazards found.
+  [WARNING] PC-PAGE-01 Main-Body Page Budget (submission_leaky.pdf)
+             PDF has 10 total pages vs 9-page main-body cap for neurips-2026. References/appendix pages are exempt — verify that Section 1..Conclusion fit within page 9.
+             Red Pen   : Confirm the References heading begins on or before page 10 (or page 9 bottom).
+  [FAIL   ] PC-PAGE-02 Nearly Empty Overflow Page (submission_leaky.pdf)
+             Page 10 looks like a trailing overflow stub (21 visible text chars).
+             Red Pen   : Tighten an overly tall figure caption or two lines of prose instead of leaving a 3-line orphan page.
+  [PASS   ] PC-PDF-01 PDF MediaBox Paper Dimensions: MediaBox 612.0x792.0pt matches neurips-2026 (US Letter (612 x 792 pt)).
+  [FAIL   ] PC-PDF-02 Type 3 & Font Embedding Check (submission_leaky.pdf)
+             PDF contains Type 3 or unembedded fonts that submission portals reject.
+             Red Pen   : Export vector figures with `pdf.fonttype: 42`, avoid bitmap Type 3 PK fonts, and embed all subsets.
+  [FAIL   ] PC-BLIND-01 Double-Blind Identity Leak Scan (main.tex:2)
+             Detected 5 TeX leak(s) and 3 PDF metadata leak(s) under strict double-blind policy (neurips-2026).
+             Red Pen   : Toggle the venue anonymous mode, remove Acknowledgments/GitHub links manually, and clear PDF metadata with \pdfinfo (Paper Cuts never auto-deletes author prose).
+
+Note: Preflight checks verify technical formatting, citations, PDF integrity, and double-blind hygiene against dated rules. They never guarantee editorial or peer-review acceptance.
+
+$ papercut fix examples/deadline-panic-paper --venue neurips-2026
+Paper Cuts (papercut) — Non-Destructive Fix Previews
+
+* Replace undefined citation key 'vaswani2017atention' with closest BibTeX match 'vaswani2017attention' [main.tex]
+--- main.tex:18
++++ main.tex:18
+- Earlier attention work~\cite{vaswani2017attention,vaswani2017atention} forms our backbone.
++ Earlier attention work~\cite{vaswani2017attention,vaswani2017attention} forms our backbone.
+
+* Force TrueType Type 42 fonts in Matplotlib exports to eliminate Type 3 fonts [*.py]
+--- a/plot.py
++++ b/plot.py
++ import matplotlib as mpl
++ mpl.rcParams['pdf.fonttype'] = 42
++ mpl.rcParams['ps.fonttype'] = 42
+
+* Clear PDF /Author, /Title, /Creator, and /Producer metadata via \pdfinfo without touching TeX prose [main.tex]
+--- a/main.tex
++++ b/main.tex
+@@ preamble @@
++ \pdfinfo{
++   /Author ()
++   /Title ()
++   /Creator ()
++   /Producer ()
++ }
+
+$ papercut bundle examples/deadline-panic-paper/main.tex --dry-run --bundle-out submission_clean.zip
+=== Paper Cuts (papercut v0.1.0) — Program Chair Red-Pen Triage ===
+Venue      : Generic LaTeX (No Venue Selected) [generic-latex] (rules retrieved 2026-12-08)
+Policy URL : https://www.latex-project.org/
+TeX Source : C:\Users\himan\PycharmProjects\Here I make my Skills\paper-cuts\paper-cuts\examples\deadline-panic-paper\main.tex
+PDF Target : (none)
+Verdict    : Desk-Reject Magnet — I did not even need to read your abstract to reject this. Fix the FAIL items before the portal closes.
+Counts     : FAIL=1  WARNING=1  PASS=1  UNKNOWN=0  NOT_RUN=0
+
+  [FAIL   ] PC-REF-03 Missing Figure or Included TeX Paths (main.tex:35)
+             1 referenced figure(s) or \input file(s) do not exist on disk.
+             Red Pen   : Verify relative paths from the root .tex file or add the missing files before bundling.
+  [PASS   ] PC-SEC-01 Shell-Escape & Unsafe Path Hazards: No \write18, --shell-escape, or directory traversal hazards found.
+  [WARNING] PC-BUN-01 Clean Allowlisted Submission Bundle (submission_clean.zip)
+             [dry-run] Would write clean allowlisted bundle (4 file(s) included, 6 excluded) -> C:\Users\himan\AppData\Local\Temp\papercut-demo-jxl6dyev\submission_clean.zip (no .bbl found yet; arXiv requires generated .bbl alongside .tex)
+             Red Pen   : Compile once with BibTeX to include the .bbl file if submitting source to arXiv.
+
+Bundle     : 4 included, 6 excluded -> C:\Users\himan\AppData\Local\Temp\papercut-demo-jxl6dyev\submission_clean.zip
+
+Note: Preflight checks verify technical formatting, citations, PDF integrity, and double-blind hygiene against dated rules. They never guarantee editorial or peer-review acceptance.
+
+$ papercut demo --format html --output dossier.html
+Wrote report to C:\Users\himan\AppData\Local\Temp\papercut-demo-jxl6dyev\dossier.html
+
+$ papercut pages examples/deadline-panic-paper/submission_clean.pdf --venue neurips-2026 --quiet
+Paper Cuts (papercut) | neurips-2026 | Ready to Upload | FAIL=0 WARN=0 PASS=3 UNK=0 NOT_RUN=0
