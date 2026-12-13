@@ -16,7 +16,7 @@ CITE_CMD_RE = re.compile(
 )
 LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
 REF_RE = re.compile(r"\\(?:eq|page|auto|c|C|namec|labelc)?ref\*?\{([^}]+)\}|\\hyperref\[([^\]]+)\]")
-INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+INPUT_RE = re.compile(r"\\(?:input|include|subfile)\{([^}]+)\}")
 BIB_CMD_RE = re.compile(r"\\(?:bibliography|addbibresource)\{([^}]+)\}")
 GRAPHICS_PATH_RE = re.compile(r"\\graphicspath\{\s*((?:\{[^}]+\}\s*)+)\}")
 INCLUDEGRAPHICS_RE = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}")
@@ -140,7 +140,7 @@ def inspect_tex_tree(
     queue: list[Path] = [root_tex]
     graphics_dirs: list[Path] = []
     include_graphics_refs: list[tuple[str, Path, int]] = []
-    bib_decl_names: list[str] = []
+    bib_declarations: list[tuple[Path, str]] = []
 
     while queue:
         cur = queue.pop(0)
@@ -211,7 +211,7 @@ def inspect_tex_tree(
                     }
                 )
 
-            # \input / \include
+            # \input / \include / \subfile
             for m_inc in INPUT_RE.finditer(clean):
                 target = m_inc.group(1).strip()
                 if target.startswith("/") or ".." in Path(target).parts:
@@ -252,7 +252,7 @@ def inspect_tex_tree(
                 for bname in m_bib.group(1).split(","):
                     b = bname.strip()
                     if b:
-                        bib_decl_names.append(b)
+                        bib_declarations.append((cur.parent, b))
 
             # Labels and Refs
             for m_lbl in LABEL_RE.finditer(clean):
@@ -350,10 +350,13 @@ def inspect_tex_tree(
     bib_candidates: list[Path] = []
     if explicit_bib and explicit_bib.is_file():
         bib_candidates.append(explicit_bib.resolve())
-    for bname in bib_decl_names:
-        for cand in (root_dir / bname, root_dir / f"{bname}.bib"):
-            if cand.is_file() and cand.resolve() not in bib_candidates:
-                bib_candidates.append(cand.resolve())
+    for declaring_dir, bname in bib_declarations:
+        # Preserve root-relative lookups, then try the declaring subfile's folder.
+        for base in dict.fromkeys((root_dir, declaring_dir)):
+            matches = [p.resolve() for p in (base / bname, base / f"{bname}.bib") if p.is_file()]
+            if matches:
+                bib_candidates.extend(p for p in matches if p not in bib_candidates)
+                break
     if not bib_candidates:
         for found_bib in sorted(root_dir.glob("*.bib")):
             if found_bib.resolve() not in bib_candidates:
