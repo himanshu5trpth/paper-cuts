@@ -37,6 +37,36 @@ MAIN_TEX = DEMO_DIR / "main.tex"
 
 
 class PaperCutsTests(unittest.TestCase):
+    def test_nested_subfiles_and_multiple_bibliographies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            chapters = root / "chapters"
+            chapters.mkdir()
+            main = root / "main.tex"
+            main.write_text(
+                r"\addbibresource{first.bib, second.bib}" "\n"
+                r"\subfile{chapters/intro}\ref{sec:detail}" "\n"
+                r"% \subfile{ignored}", encoding="utf-8")
+            intro = chapters / "intro.tex"
+            intro.write_text(r"\subfile{detail.tex}", encoding="utf-8")
+            detail = chapters / "detail.tex"
+            detail.write_text(
+                r"\label{sec:detail}\cite{first,second,third}" "\n"
+                r"\addbibresource{third.bib}\addbibresource{first.bib}",
+                encoding="utf-8")
+            for folder, key in [(root, "first"), (root, "second"), (chapters, "third")]:
+                (folder / f"{key}.bib").write_text(
+                    f"@book{{{key}, title={{Example}}}}", encoding="utf-8")
+
+            result = inspect_tex_tree(main)
+            self.assertEqual(result.tex_files, [main, intro, detail])
+            self.assertFalse(result.missing_includes)
+            self.assertEqual(result.labels["sec:detail"], (detail, 1))
+            self.assertEqual(result.refs_used, [("sec:detail", main, 2)])
+            self.assertEqual(result.bib_files, [root / "first.bib", root / "second.bib", chapters / "third.bib"])
+            self.assertEqual(result.bib_keys, {"first", "second", "third"})
+            self.assertEqual({key for key, _, _ in result.cites_used}, result.bib_keys)
+
     def test_venue_profiles_and_generic_fallback(self) -> None:
         venues = list_venues()
         ids = {v.venue_id for v in venues}
