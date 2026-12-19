@@ -26,7 +26,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import papercut  # noqa: E402
 from engine.blind_and_bundle import build_submission_bundle, scan_double_blind  # noqa: E402
 from engine.models import VALID_STATUSES  # noqa: E402
-from engine.pdf_inspector import inspect_pdf_file  # noqa: E402
+from engine.pdf_inspector import evaluate_pdf_findings, inspect_pdf_file  # noqa: E402
 from engine.tex_inspector import evaluate_tex_findings, inspect_tex_tree  # noqa: E402
 from engine.venue_profiles import list_venues, resolve_venue  # noqa: E402
 
@@ -34,6 +34,21 @@ DEMO_DIR = ROOT_DIR / "examples" / "deadline-panic-paper"
 LEAKY_PDF = DEMO_DIR / "submission_leaky.pdf"
 CLEAN_PDF = DEMO_DIR / "submission_clean.pdf"
 MAIN_TEX = DEMO_DIR / "main.tex"
+
+
+def _write_pdf(path: Path, objects: list[bytes]) -> None:
+    """Write a minimal PDF with an actual xref table for all inspector backends."""
+    raw = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(raw))
+        raw.extend(f"{number} 0 obj\n".encode() + body + b"\nendobj\n")
+    xref = len(raw)
+    raw.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for offset in offsets:
+        raw.extend(f"{offset:010} 00000 n \n".encode())
+    raw.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    path.write_bytes(raw)
 
 
 class PaperCutsTests(unittest.TestCase):
@@ -165,6 +180,60 @@ class PaperCutsTests(unittest.TestCase):
         self.assertEqual(by_id_clean["PC-PDF-02"].status, "PASS")
         self.assertEqual(by_id_clean["PC-BLIND-01"].status, "PASS")
         self.assertEqual(by_id_clean["PC-TEX-01"].status, "NOT_RUN")
+
+    def test_pdf_page_boxes_advisory_only_for_ieee(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "cropped.pdf"
+            _write_pdf(pdf, [
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] "
+                b"/CropBox 5 0 R >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << /Extension << /CropBox [0 0 612 792] >> >> "
+                b"/TrimBox [4 4 608 788] >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << >> /CropBox [0 0 612 792] >>",
+                b"[2 2 610 790]",
+            ])
+
+            result = inspect_pdf_file(pdf)
+            first, second = result.page_boxes_pt
+            self.assertEqual(first.media, (0, 0, 612, 792))
+            self.assertEqual(first.crop, (2, 2, 610, 790))
+            self.assertEqual(first.trim, (4, 4, 608, 788))
+            self.assertEqual(second.crop, second.media)
+            self.assertEqual(second.trim, second.crop)
+
+            report = papercut._run_pipeline(
+                "pages", tex_path=None, pdf_path=pdf, bib_path=None, log_path=None,
+                venue_id="ieee-conf", bundle_out=None, dry_run=False,
+            )
+            by_id = {f.rule_id: f for f in report.findings}
+            self.assertEqual(by_id["PC-PDF-01"].status, "PASS")
+            self.assertEqual(by_id["PC-PDF-03"].status, "WARNING")
+            self.assertIn("object 3", by_id["PC-PDF-03"].evidence)
+            self.assertNotIn("object 4", by_id["PC-PDF-03"].evidence)
+
+            other, explicit = resolve_venue("neurips-2026")
+            findings, _ = evaluate_pdf_findings(result, other, venue_explicit=explicit)
+            self.assertNotIn("PC-PDF-03", {f.rule_id for f in findings})
+
+    def test_pdf_page_box_defaults_ignore_unrelated_trim_geometry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf = Path(tmp) / "defaults.pdf"
+            _write_pdf(pdf, [
+                b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] "
+                b"/TrimBox [2 2 610 790] >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << >> "
+                b"/Note (comment (/CropBox [2 2 610 790]) is not a page box) >>",
+            ])
+            result = inspect_pdf_file(pdf)
+            (boxes,) = result.page_boxes_pt
+            self.assertEqual(boxes.media, (0, 0, 612, 792))
+            self.assertEqual(boxes.crop, boxes.media)
+            self.assertEqual(boxes.trim, boxes.crop)
+            venue, explicit = resolve_venue("ieee-conf")
+            findings, _ = evaluate_pdf_findings(result, venue, venue_explicit=explicit)
+            self.assertEqual({f.rule_id: f.status for f in findings}["PC-PDF-03"], "PASS")
 
     def test_double_blind_scan_never_edits_source(self) -> None:
         before_tex = MAIN_TEX.read_text(encoding="utf-8")
