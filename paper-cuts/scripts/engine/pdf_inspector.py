@@ -21,6 +21,14 @@ PDFFONTS_BIN = shutil.which("pdffonts")
 OBJ_RE = re.compile(rb"(\d+)\s+(\d+)\s+obj\b(.*?)\bendobj\b", re.DOTALL)
 STREAM_SPLIT_RE = re.compile(rb"^(.*?)\bstream\r?\n(.*?)\r?\n?endstream\b", re.DOTALL)
 MEDIABOX_RE = re.compile(rb"/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]")
+PDF_NUMBER = rb"([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
+PAGE_RECT_RE = re.compile(rb"\[\s*" + rb"\s+".join([PDF_NUMBER] * 4) + rb"\s*\]")
+PAGE_REF_RE = re.compile(rb"(\d+)\s+\d+\s+R\b")
+PDF_DICT_SPACE_RE = re.compile(rb"(?:[\x00\t\n\f\r ]|%[^\r\n]*)*")
+PDF_DICT_TOKEN_RE = re.compile(
+    rb"<<|>>|\[|\]|<[^>]*>|\(|/?[^\x00\t\n\f\r ()<>\[\]{}/%]+|.", re.DOTALL
+)
+PDF_STRING_MARKER_RE = re.compile(rb"\\.|[()]", re.DOTALL)
 PAGES_COUNT_RE = re.compile(rb"/Count\s+(\d+)")
 TYPE_PAGES_RE = re.compile(rb"/Type\s*/Pages\b")
 TYPE_PAGE_RE = re.compile(rb"/Type\s*/Page(?![A-Za-z0-9_])")
@@ -95,6 +103,17 @@ def _extract_visible_text_chars(content_bytes: bytes) -> int:
     return total
 
 
+PdfBox = tuple[float, float, float, float]
+
+
+@dataclass
+class PdfPageBoxes:
+    object_id: int
+    media: PdfBox | None
+    crop: PdfBox | None
+    trim: PdfBox | None
+
+
 @dataclass
 class PdfInspectionResult:
     pdf_path: Path
@@ -111,6 +130,7 @@ class PdfInspectionResult:
     xmp_metadata: dict[str, str] = field(default_factory=dict)
     metadata_leaks: list[str] = field(default_factory=list)
     parse_errors: list[str] = field(default_factory=list)
+    page_boxes_pt: list[PdfPageBoxes] = field(default_factory=list)
 
 
 def _parse_objstm(dict_bytes: bytes, raw_stream: bytes, objects: dict[int, tuple[bytes, bytes]]) -> None:
@@ -135,6 +155,102 @@ def _parse_objstm(dict_bytes: bytes, raw_stream: bytes, objects: dict[int, tuple
     for idx, (oid, start) in enumerate(pairs):
         end = pairs[idx + 1][1] if idx + 1 < len(pairs) else len(data)
         objects.setdefault(oid, (data[start:end], b""))
+
+
+def _read_pdf_dict_token(body: bytes, offset: int) -> tuple[bytes, int]:
+    start = PDF_DICT_SPACE_RE.match(body, offset).end()
+    match = PDF_DICT_TOKEN_RE.match(body, start)
+    if not match:
+        return b"", len(body)
+
+    token = match.group()
+    end = match.end()
+    if token == b"(":
+        depth = 1
+        for marker in PDF_STRING_MARKER_RE.finditer(body, end):
+            if marker.group() == b"(":
+                depth += 1
+            elif marker.group() == b")":
+                depth -= 1
+                if depth == 0:
+                    return token, marker.end()
+        return token, len(body)
+    return token, end
+
+
+def _page_dict_entries(body: bytes) -> dict[bytes, int]:
+    """Find top-level value offsets without treating nested names as page keys."""
+    entries: dict[bytes, int] = {}
+    token, pos = _read_pdf_dict_token(body, 0)
+    if token != b"<<":
+        return entries
+
+    while pos < len(body):
+        key, pos = _read_pdf_dict_token(body, pos)
+        if not key.startswith(b"/"):
+            break
+        value_start = PDF_DICT_SPACE_RE.match(body, pos).end()
+        entries[key] = value_start
+        value_token, pos = _read_pdf_dict_token(body, value_start)
+        if value_token in (b"<<", b"["):
+            depth = 1
+            while depth and pos < len(body):
+                token, pos = _read_pdf_dict_token(body, pos)
+                if token in (b"<<", b"["):
+                    depth += 1
+                elif token in (b">>", b"]"):
+                    depth -= 1
+        elif value_token.isdigit():
+            ref = PAGE_REF_RE.match(body, value_start)
+            if ref:
+                pos = ref.end()
+    return entries
+
+
+def _find_page_box(
+    objects: dict[int, tuple[bytes, bytes]],
+    entries_cache: dict[int, dict[bytes, int]],
+    page_oid: int,
+    name: bytes,
+) -> tuple[bool, PdfBox | None]:
+    """Return whether a page box is declared and the resolved coordinates, if readable."""
+    current = page_oid
+    seen: set[int] = set()
+    while current not in seen and current in objects:
+        seen.add(current)
+        body = objects[current][0]
+        if current not in entries_cache:
+            entries_cache[current] = _page_dict_entries(body)
+        entries = entries_cache[current]
+        type_offset = entries.get(b"/Type")
+        if current != page_oid and (
+            type_offset is None or _read_pdf_dict_token(body, type_offset)[0] != b"/Pages"
+        ):
+            break
+        value_offset = entries.get(name)
+        if value_offset is not None:
+            ref = PAGE_REF_RE.match(body, value_offset)
+            if ref:
+                target, _ = objects.get(int(ref.group(1)), (b"", b""))
+                rect = PAGE_RECT_RE.fullmatch(target.strip())
+            else:
+                rect = PAGE_RECT_RE.match(body, value_offset)
+            if not rect:
+                return True, None
+            x1, y1, x2, y2 = (float(value) for value in rect.groups())
+            return True, (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+
+        # MediaBox and CropBox inherit through the page tree; TrimBox does not.
+        parent_pos = entries.get(b"/Parent")
+        if name == b"/TrimBox" or parent_pos is None:
+            return False, None
+        parent = PAGE_REF_RE.match(body, parent_pos)
+        if not parent:
+            break
+        current = int(parent.group(1))
+
+    # A broken parent chain is not the same as an omitted box.
+    return True, None
 
 
 def inspect_pdf_file(pdf_path: Path) -> PdfInspectionResult:
@@ -203,6 +319,17 @@ def inspect_pdf_file(pdf_path: Path) -> PdfInspectionResult:
             if w_pt > 0 and h_pt > 0 and (w_pt, h_pt) not in boxes_seen:
                 boxes_seen.append((w_pt, h_pt))
     res.mediaboxes_pt = boxes_seen
+
+    box_entries: dict[int, dict[bytes, int]] = {}
+    for oid in page_oids:
+        _, media = _find_page_box(objects, box_entries, oid, b"/MediaBox")
+        has_crop, crop = _find_page_box(objects, box_entries, oid, b"/CropBox")
+        if not has_crop:
+            crop = media
+        has_trim, trim = _find_page_box(objects, box_entries, oid, b"/TrimBox")
+        if not has_trim:
+            trim = crop
+        res.page_boxes_pt.append(PdfPageBoxes(oid, media, crop, trim))
 
     # 3. Fonts & FontDescriptors
     descriptors: dict[int, dict[str, Any]] = {}
@@ -412,13 +539,18 @@ def evaluate_pdf_findings(
     findings: list[PreflightFinding] = []
     fix_suggestions: list[dict[str, Any]] = []
 
+    check_page_boxes = venue_explicit and venue.venue_id == "ieee-conf"
+
     if pdf_res is None:
-        for rule_id, cat, title in (
+        rules = [
             ("PC-PAGE-01", "pages", "Main-Body Page Budget"),
             ("PC-PAGE-02", "pages", "Nearly Empty Overflow Page"),
             ("PC-PDF-01", "pdf", "PDF MediaBox Paper Dimensions"),
             ("PC-PDF-02", "pdf", "Type 3 & Font Embedding Check"),
-        ):
+        ]
+        if check_page_boxes:
+            rules.append(("PC-PDF-03", "pages", "PDF Page Box Consistency"))
+        for rule_id, cat, title in rules:
             findings.append(
                 PreflightFinding(
                     rule_id=rule_id,
@@ -648,6 +780,44 @@ def evaluate_pdf_findings(
                 status="PASS",
                 message=f"All {len(pdf_res.fonts)} detected font object(s) are embedded with zero Type 3 fonts.",
                 file_path=str(pdf_res.pdf_path),
+            )
+        )
+
+    # PC-PDF-03: IEEE-profile advisory only; this is not a PDF eXpress verdict.
+    if check_page_boxes:
+        mismatches = [
+            boxes for boxes in pdf_res.page_boxes_pt
+            if boxes.media is not None and boxes.crop is not None and boxes.media != boxes.crop
+        ]
+        if mismatches:
+            status = "WARNING"
+            message = "CropBox differs from MediaBox on one or more pages."
+            evidence = "; ".join(
+                f"Page object {boxes.object_id}: MediaBox={boxes.media}, CropBox={boxes.crop}"
+                for boxes in mismatches
+            )
+        elif (
+            not pdf_res.page_boxes_pt
+            or len(pdf_res.page_boxes_pt) != pdf_res.page_count
+            or any(boxes.media is None or boxes.crop is None for boxes in pdf_res.page_boxes_pt)
+        ):
+            status = "UNKNOWN"
+            message = "Could not compare CropBox and MediaBox on every page."
+            evidence = ""
+        else:
+            status = "PASS"
+            message = "CropBox matches MediaBox on all inspected pages."
+            evidence = ""
+        findings.append(
+            PreflightFinding(
+                rule_id="PC-PDF-03",
+                category="pages",
+                title="PDF Page Box Consistency",
+                status=status,
+                message=message,
+                file_path=str(pdf_res.pdf_path),
+                evidence=evidence,
+                suggestion="Review the page crop and the conference's PDF guidance." if mismatches else "",
             )
         )
 
