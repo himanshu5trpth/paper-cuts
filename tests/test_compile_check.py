@@ -28,6 +28,37 @@ class CompileCheckTests(unittest.TestCase):
                 self.assertFalse(report.pdf_path)
                 run.assert_not_called()
 
+    def make_symlink(self, link, target):
+        try:
+            link.symlink_to(target, target_is_directory=target.is_dir())
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows account cannot create symlinks")
+            raise
+
+    def test_compile_rejects_symlink_root_before_running_pdflatex(self):
+        alias = self.source.with_name("main.tex")
+        self.make_symlink(alias, self.source)
+        with patch("papercut.shutil.which", return_value="pdflatex"), patch("papercut.subprocess.run") as run:
+            with self.assertRaisesRegex(ValueError, r"symlink.*main\.tex"):
+                papercut._compile_check(alias, None, False)
+            run.assert_not_called()
+
+    def test_compile_rejects_symlinks_in_referenced_input_paths_only(self):
+        chapter = self.source.parent / "text" / "chapter.tex"
+        chapter.parent.mkdir()
+        chapter.write_text("Chapter", encoding="utf-8")
+        self.make_symlink(self.source.parent / "alias.tex", chapter)
+        self.make_symlink(self.source.parent / "chapters", chapter.parent)
+        for name, link in [("alias", "alias.tex"), ("chapters/chapter", "chapters")]:
+            self.source.write_text(r"\input{" + name + "}", encoding="utf-8")
+            with self.subTest(name=name), patch("papercut.shutil.which", return_value="pdflatex"), \
+                    patch("papercut.subprocess.run") as run:
+                with self.assertRaisesRegex(ValueError, "symlink.*" + link):
+                    papercut._compile_check(self.source, None, False)
+                run.assert_not_called()
+                self.assertIn(chapter, papercut.inspect_tex_tree(self.source).tex_files)
+
     def test_failed_build_includes_new_error_but_never_uses_a_partial_pdf(self):
         def fail(args, cwd, **kwargs):
             self.assertNotEqual(cwd, self.source.parent)

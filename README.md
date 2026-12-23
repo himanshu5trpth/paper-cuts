@@ -93,8 +93,10 @@ To check a **trusted** manuscript against a fresh local build instead of auditin
 an existing PDF, run `papercut compile-check path/to/main.tex --format json`
 (or `--format html --output dossier.html`). This opt-in command runs pdfLaTeX
 twice with shell escape disabled on a temporary copy of the local inputs
-recognized by Paper Cuts. The source directory is not modified. The report
-includes findings from the new PDF and log, or the first compiler error.
+recognized by Paper Cuts. The root manuscript and staged inputs must not be
+symlinks or use symlinked paths within the project. The source directory is
+not modified. The report includes findings from the new PDF and log, or the
+first compiler error.
 Without pdfLaTeX (or with `--dry-run`) compilation is reported as `NOT_RUN`.
 
 Use ordinary `preflight` for untrusted documents: a temporary directory is

@@ -368,7 +368,19 @@ def _run_pipeline(
 
 def _compile_check(tex_path: Path, venue_id: str | None, dry_run: bool) -> PaperReport:
     """Compile trusted, self-contained projects only; ordinary preflight stays passive."""
-    source = tex_path.resolve(strict=True)
+    project_dir = tex_path.parent.resolve()
+
+    def resolve_input(path: Path) -> Path:
+        # Staging copies regular files, not links. Reject a linked file or
+        # directory component before discovery replaces its manuscript name.
+        for part in (path, *path.parents):
+            if part == project_dir:
+                break
+            if part.is_symlink():
+                raise ValueError(f"compile-check does not support symlink inputs: {part}")
+        return path.resolve(strict=True)
+
+    source = resolve_input(project_dir / tex_path.name)
     if not source.is_file() or source.suffix.lower() != ".tex":
         raise ValueError("compile-check requires a root .tex file.")
 
@@ -390,9 +402,8 @@ def _compile_check(tex_path: Path, venue_id: str | None, dry_run: bool) -> Paper
             # Stage the same local manuscript inputs as the submission bundler. Do
             # not import a previous PDF, log, aux file, or executable build config.
             out = Path(tempfile.mkdtemp(dir=work))
-            tree = inspect_tex_tree(source)
+            tree = inspect_tex_tree(source, resolve_input=resolve_input)
             for path in {*tree.tex_files, *tree.bib_files, *tree.bbl_files, *tree.figure_files, *tree.sty_cls_files}:
-                path = path.resolve()
                 if not path.is_relative_to(source.parent) or not path.is_file() or path == source.with_suffix(".pdf"):
                     continue
                 relative = path.relative_to(source.parent)
