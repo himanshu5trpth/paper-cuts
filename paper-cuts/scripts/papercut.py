@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import shutil
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -176,6 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     for cmd_name, cmd_help in (
+        ("compile-check", "Compile a trusted manuscript with optional pdfLaTeX in a temporary directory and preflight the result."),
         ("preflight", "Run full TeX + PDF + venue + double-blind preflight triage."),
         ("pages", "Check PDF page budget, MediaBox dimensions, and trailing overflow stubs."),
         ("refs", "Check ?? markers, BibTeX/BBL citations, \\ref/\\label, and figure paths."),
@@ -362,6 +366,112 @@ def _run_pipeline(
     return report
 
 
+def _compile_check(tex_path: Path, venue_id: str | None, dry_run: bool) -> PaperReport:
+    """Compile trusted, self-contained projects only; ordinary preflight stays passive."""
+    source = tex_path.resolve(strict=True)
+    if not source.is_file() or source.suffix.lower() != ".tex":
+        raise ValueError("compile-check requires a root .tex file.")
+
+    def inspect(tex=None, pdf=None, log=None):
+        return _run_pipeline(
+            "compile-check", tex_path=tex, pdf_path=pdf, bib_path=None, log_path=log,
+            venue_id=venue_id, bundle_out=None, dry_run=dry_run,
+        )
+
+    compiler = shutil.which("pdflatex")
+    diagnostic = ""
+    if dry_run or compiler is None:
+        report = inspect()
+        status = "NOT_RUN"
+        message = "Dry run; did not compile." if dry_run else "pdfLaTeX is not installed; did not compile."
+    else:
+        with tempfile.TemporaryDirectory(prefix="papercut-") as temp:
+            work = Path(temp)
+            # Stage the same local manuscript inputs as the submission bundler. Do
+            # not import a previous PDF, log, aux file, or executable build config.
+            out = Path(tempfile.mkdtemp(dir=work))
+            tree = inspect_tex_tree(source)
+            for path in {*tree.tex_files, *tree.bib_files, *tree.bbl_files, *tree.figure_files, *tree.sty_cls_files}:
+                path = path.resolve()
+                if not path.is_relative_to(source.parent) or not path.is_file() or path == source.with_suffix(".pdf"):
+                    continue
+                relative = path.relative_to(source.parent)
+                staged = work / relative
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                # TeX writes a separate .aux per included chapter but doesn't
+                # create intermediate folders inside -output-directory.
+                (out / relative.parent).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, staged)
+            root = work / source.name
+            # A separate output directory prevents a staged figure or previous
+            # build ever being mistaken for the result. Keep the real job name
+            # so TeX finds the manuscript's existing bibliography (.bbl).
+            log, pdf = out / root.with_suffix(".log").name, out / root.with_suffix(".pdf").name
+            args = [
+                compiler, "-no-shell-escape", "-no-parse-first-line", "-interaction=nonstopmode",
+                "-halt-on-error", f"-output-directory={out.name}", f"./{root.name}",
+            ]
+            status = "FAIL"
+            try:
+                # A second pass resolves normal cross-references. Never invoke
+                # project recipes, latexmkrc, bibliography tools or shell commands.
+                for _ in range(2):
+                    # Keep auxiliary files for references, not a first-pass PDF
+                    # or log that could mask a failed or empty final pass.
+                    pdf.unlink(missing_ok=True)
+                    log.unlink(missing_ok=True)
+                    result = subprocess.run(
+                        args, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=60, env={**os.environ, "openout_any": "p"},
+                    )
+                    if result.returncode != 0:
+                        break
+                if result.returncode == 0 and pdf.is_file() and log.is_file():
+                    status, message = "PASS", "pdfLaTeX produced a fresh PDF and log in two passes."
+                else:
+                    message = f"pdfLaTeX did not produce a complete build (exit {result.returncode})."
+            except subprocess.TimeoutExpired:
+                message = "pdfLaTeX timed out after 60 seconds on one pass."
+            except OSError as error:
+                message = f"Could not run pdfLaTeX: {error.strerror}."
+            if status == "FAIL" and log.is_file():
+                with log.open(encoding="utf-8", errors="replace") as stream:
+                    diagnostic = next((line.strip()[:300] for line in stream if line.startswith("!")), "")
+            # Never analyze a partial or pre-existing PDF. Even on compilation
+            # failure a fresh log may contain useful diagnostics.
+            report = inspect(root, pdf if status == "PASS" else None, log if log.is_file() else None)
+            # Temp files are cleaned on return; point readers back to their sources.
+            def display_path(value: str) -> str:
+                path = Path(value)
+                if path.is_relative_to(out):
+                    return f"{path.relative_to(out)} (temporary build)"
+                if path.is_relative_to(work):
+                    return str(source.parent / path.relative_to(work))
+                return value
+
+            for finding in report.findings:
+                if finding.file_path:
+                    finding.file_path = display_path(finding.file_path)
+            report.tex_summary["tex_files"] = [display_path(p) for p in report.tex_summary.get("tex_files", [])]
+            for entry in (*report.tex_summary.get("margin_hacks", []),
+                          *report.blind_summary.get("tex_leaks", []), *report.fix_suggestions):
+                if entry.get("file"):
+                    entry["file"] = display_path(entry["file"])
+            if report.pdf_path:
+                report.pdf_path = display_path(report.pdf_path)
+    report.tex_path = str(source)
+    report.findings.insert(0, PreflightFinding(
+        rule_id="PC-COMPILE-01", category="compile", title="Optional pdfLaTeX compile check",
+        status=status, message=message, evidence=diagnostic,
+    ))
+    if status == "NOT_RUN":
+        report.verdict, report.verdict_quip = "Compile Not Run", message
+    else:
+        report.verdict, report.verdict_quip = _build_verdict(report.findings, venue_explicit=report.venue_explicit)
+    report.compute_counts()
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -476,16 +586,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        report = _run_pipeline(
-            cmd,
-            tex_path=tex_path,
-            pdf_path=pdf_path,
-            bib_path=Path(bib_arg) if bib_arg else None,
-            log_path=Path(log_arg) if log_arg else None,
-            venue_id=venue_id,
-            bundle_out=Path(bundle_out_arg) if bundle_out_arg else None,
-            dry_run=dry_run,
-        )
+        if cmd == "compile-check":
+            if tex_path is None or pdf_arg or log_arg or bib_arg or bundle_out_arg:
+                raise ValueError("compile-check takes a TeX source tree, not --pdf, --log, --bib or --bundle-out.")
+            report = _compile_check(tex_path, venue_id, dry_run)
+        else:
+            report = _run_pipeline(
+                cmd,
+                tex_path=tex_path,
+                pdf_path=pdf_path,
+                bib_path=Path(bib_arg) if bib_arg else None,
+                log_path=Path(log_arg) if log_arg else None,
+                venue_id=venue_id,
+                bundle_out=Path(bundle_out_arg) if bundle_out_arg else None,
+                dry_run=dry_run,
+            )
     except (FileNotFoundError, ValueError) as err:
         sys.stderr.write(f"Error: {err}\n")
         return 2
