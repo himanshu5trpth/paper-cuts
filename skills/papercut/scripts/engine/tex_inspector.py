@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -100,7 +101,9 @@ class TexInspectionResult:
     raw_lines_by_file: dict[Path, list[str]] = field(default_factory=dict)
 
 
-def _resolve_tex_include(base_dir: Path, root_dir: Path, raw_target: str) -> Path | None:
+def _resolve_tex_include(
+    base_dir: Path, root_dir: Path, raw_target: str, resolve_input: Callable[[Path], Path],
+) -> Path | None:
     cand_rel = raw_target.strip()
     candidates = [
         base_dir / cand_rel,
@@ -110,18 +113,20 @@ def _resolve_tex_include(base_dir: Path, root_dir: Path, raw_target: str) -> Pat
     ]
     for cand in candidates:
         if cand.is_file():
-            return cand.resolve()
+            return resolve_input(cand)
     return None
 
 
-def _resolve_figure_path(root_dir: Path, search_dirs: list[Path], raw_path: str) -> Path | None:
+def _resolve_figure_path(
+    root_dir: Path, search_dirs: list[Path], raw_path: str, resolve_input: Callable[[Path], Path],
+) -> Path | None:
     rel = raw_path.strip()
     exts = ["", ".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg"]
     for base in [root_dir, *search_dirs]:
         for ext in exts:
             cand = base / f"{rel}{ext}" if ext and not rel.lower().endswith(ext) else base / rel
             if cand.is_file():
-                return cand.resolve()
+                return resolve_input(cand)
     return None
 
 
@@ -130,9 +135,10 @@ def inspect_tex_tree(
     *,
     explicit_bib: Path | None = None,
     explicit_log: Path | None = None,
+    resolve_input: Callable[[Path], Path] = Path.resolve,
 ) -> TexInspectionResult:
     """Walk root `.tex`, included `.tex` files, `.bib`/`.bbl`, `.aux`, and `.log`."""
-    root_tex = root_tex_path.resolve()
+    root_tex = resolve_input(root_tex_path)
     root_dir = root_tex.parent
     res = TexInspectionResult(root_tex=root_tex)
 
@@ -175,8 +181,10 @@ def inspect_tex_tree(
                     if p:
                         res.packages.append((p, opts))
                         local_sty = root_dir / f"{p}.sty"
-                        if local_sty.is_file() and local_sty.resolve() not in res.sty_cls_files:
-                            res.sty_cls_files.append(local_sty.resolve())
+                        if local_sty.is_file():
+                            sty = resolve_input(local_sty)
+                            if sty not in res.sty_cls_files:
+                                res.sty_cls_files.append(sty)
                         if p == "geometry" and ("margin=" in opts or "top=" in opts or "bottom=" in opts):
                             res.margin_hacks.append(
                                 {
@@ -224,7 +232,7 @@ def inspect_tex_tree(
                             "detail": f"Include path {target!r} escapes the submission root.",
                         }
                     )
-                resolved = _resolve_tex_include(cur.parent, root_dir, target)
+                resolved = _resolve_tex_include(cur.parent, root_dir, target, resolve_input)
                 if resolved is None:
                     res.missing_includes.append({"target": target, "file": str(cur), "line": lineno})
                 elif resolved in visited_tex or resolved in queue:
@@ -237,7 +245,7 @@ def inspect_tex_tree(
             m_gp = GRAPHICS_PATH_RE.search(clean)
             if m_gp:
                 for grp in re.findall(r"\{([^}]+)\}", m_gp.group(1)):
-                    gp_dir = (root_dir / grp).resolve()
+                    gp_dir = root_dir / grp
                     if gp_dir.is_dir() and gp_dir not in graphics_dirs:
                         graphics_dirs.append(gp_dir)
 
@@ -334,12 +342,12 @@ def inspect_tex_tree(
     if res.doc_class:
         local_cls = root_dir / f"{res.doc_class}.cls"
         if local_cls.is_file():
-            res.sty_cls_files.append(local_cls.resolve())
+            res.sty_cls_files.append(resolve_input(local_cls))
 
     # Resolve figures
     seen_figs: set[Path] = set()
     for fig_raw, src_file, lineno in include_graphics_refs:
-        resolved_fig = _resolve_figure_path(root_dir, graphics_dirs, fig_raw)
+        resolved_fig = _resolve_figure_path(root_dir, graphics_dirs, fig_raw, resolve_input)
         if resolved_fig is None:
             res.missing_figures.append({"target": fig_raw, "file": str(src_file), "line": lineno})
         elif resolved_fig not in seen_figs:
@@ -349,18 +357,19 @@ def inspect_tex_tree(
     # Discover .bib files
     bib_candidates: list[Path] = []
     if explicit_bib and explicit_bib.is_file():
-        bib_candidates.append(explicit_bib.resolve())
+        bib_candidates.append(resolve_input(explicit_bib))
     for declaring_dir, bname in bib_declarations:
         # Preserve root-relative lookups, then try the declaring subfile's folder.
         for base in dict.fromkeys((root_dir, declaring_dir)):
-            matches = [p.resolve() for p in (base / bname, base / f"{bname}.bib") if p.is_file()]
+            matches = [resolve_input(p) for p in (base / bname, base / f"{bname}.bib") if p.is_file()]
             if matches:
                 bib_candidates.extend(p for p in matches if p not in bib_candidates)
                 break
     if not bib_candidates:
         for found_bib in sorted(root_dir.glob("*.bib")):
-            if found_bib.resolve() not in bib_candidates:
-                bib_candidates.append(found_bib.resolve())
+            bib = resolve_input(found_bib)
+            if bib not in bib_candidates:
+                bib_candidates.append(bib)
     res.bib_files = bib_candidates
 
     for bp in res.bib_files:
@@ -371,7 +380,7 @@ def inspect_tex_tree(
     # Discover .bbl
     bbl_cand = root_tex.with_suffix(".bbl")
     if bbl_cand.is_file():
-        res.bbl_files.append(bbl_cand.resolve())
+        res.bbl_files.append(resolve_input(bbl_cand))
         bbl_txt = bbl_cand.read_text(encoding="utf-8", errors="replace")
         for m in BBL_KEY_RE.finditer(bbl_txt):
             res.bbl_keys.add(m.group(1).strip())
